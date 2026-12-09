@@ -1388,32 +1388,61 @@ document.getElementById('fileInput').addEventListener('change', async function(e
     }
     if(headerIdx < 0) throw new Error('No se encontró el encabezado "Folio Conteo" en el archivo.');
 
-    const dataRows = rows.slice(headerIdx+1).filter(function(r){ return r[0] !== '' && r[0] != null; });
+    // Las columnas se ubican por NOMBRE de encabezado (no por posición): el
+    // reporte cambió de formato (se agregó "Ficha de Depósito") y las
+    // posiciones fijas leían la columna equivocada.
+    const norm = function(s){ return String(s==null?'':s).replace(/\s+/g,' ').trim().toLowerCase(); };
+    const headerCells = rows[headerIdx].map(norm);
+    const REQUIRED = ['eco','folio conteo','tienda','zona','fecha','periodo venta',
+      'faltante inicial','sobrante inicial','ajustes sup negativos','ajustes sup positivos',
+      'total neteado','merma descargada','venta periodo','merma neta','% merma neta'];
+    const col = {};
+    const faltantes = [];
+    REQUIRED.forEach(function(name){
+      const idx = headerCells.indexOf(name);
+      if(idx < 0) faltantes.push(name); else col[name] = idx;
+    });
+    if(faltantes.length) throw new Error('Al archivo le faltan columnas: ' + faltantes.join(', ') + '.');
+
+    const dataRows = rows.slice(headerIdx+1).filter(function(r){ return r[col['eco']] !== '' && r[col['eco']] != null; });
     if(!dataRows.length) throw new Error('El archivo no tiene filas de datos.');
 
+    // Fecha: si el archivo trae texto tipo "08-Dic" (sin año, y "Dic" no lo
+    // entienden los lectores en inglés), se toma del folio, que empieza
+    // con AAAAMMDD.
+    const fechaDe = function(valor, folio){
+      if(typeof valor === 'number') return excelDateToStr(valor);
+      const s = String(valor||'').trim();
+      if(/^\d{4}-\d{2}-\d{2}/.test(s)) return s;
+      const m = /^(\d{4})(\d{2})(\d{2})/.exec(folio);
+      if(m && +m[2]>=1 && +m[2]<=12 && +m[3]>=1 && +m[3]<=31) return m[1] + '-' + m[2] + '-' + m[3];
+      return s;
+    };
+
     const payloadRows = dataRows.map(function(r){
-      const eco = Number(r[0]);
-      const folio = String(r[1]).trim();
-      const tiendaArchivo = String(r[2]||'');
+      const eco = Number(r[col['eco']]);
+      const folio = String(r[col['folio conteo']]).trim();
+      const tiendaArchivo = String(r[col['tienda']]||'');
       const info = catalogByEco[eco];
-      const region = info ? info.region : normalizaRegion(r[3]);
-      const zona = info ? info.zona : String(r[3]||'');
+      const region = info ? info.region : normalizaRegion(r[col['zona']]);
+      const zona = info ? info.zona : String(r[col['zona']]||'');
       const tienda = info ? info.nombre : tiendaArchivo;
-      // Usamos "Merma Neta" (col. 23) y "% Merma Neta" (col. 24) del reporte,
-      // no "Total Merma" (col. 12) / "% Merma" (col. 14) — esos son antes de
-      // los ajustes propios del reporte (Inversión, Manual, Dev CD, etc.).
+      // Usamos "Merma Neta" y "% Merma Neta" del reporte, no "Total Merma" /
+      // "% Merma" (esos son antes de los ajustes propios del reporte).
       return [
         folio, eco, tienda, zona, region,
-        excelDateToStr(r[4]), r[5]||'',
-        Number(r[6])||0, Number(r[7])||0, Number(r[8])||0, Number(r[9])||0,
-        Number(r[10])||0, Number(r[11])||0, Number(r[23])||0, Number(r[13])||0,
-        Number(r[24])||0
+        fechaDe(r[col['fecha']], folio), r[col['periodo venta']]||'',
+        Number(r[col['faltante inicial']])||0, Number(r[col['sobrante inicial']])||0,
+        Number(r[col['ajustes sup negativos']])||0, Number(r[col['ajustes sup positivos']])||0,
+        Number(r[col['total neteado']])||0, Number(r[col['merma descargada']])||0,
+        Number(r[col['merma neta']])||0, Number(r[col['venta periodo']])||0,
+        Number(r[col['% merma neta']])||0
       ];
     });
 
     // enviar en lotes para no exceder el límite de longitud de URL
     const BATCH = 15;
-    let added = 0, recibidos = 0;
+    let added = 0, updated = 0, recibidos = 0;
     for(let i=0;i<payloadRows.length;i+=BATCH){
       const batch = payloadRows.slice(i, i+BATCH);
       const json = JSON.stringify(batch);
@@ -1421,6 +1450,7 @@ document.getElementById('fileInput').addEventListener('change', async function(e
       statusEl.textContent = 'Subiendo ' + Math.min(i+BATCH,payloadRows.length) + ' / ' + payloadRows.length + '…';
       const res = await callAppsScript({action:'upload', payload:b64});
       added += res.added;
+      updated += (res.updated||0);
       recibidos += res.recibidos;
     }
 
@@ -1429,7 +1459,7 @@ document.getElementById('fileInput').addEventListener('change', async function(e
     const mesesArchivoList = Object.keys(mesesArchivo);
     const otroMes = MES_FILTER!=='all' && mesesArchivoList.some(function(k){ return k !== MES_FILTER; });
 
-    let msg = recibidos + ' registros leídos del archivo, ' + added + ' auditorías nuevas agregadas.';
+    let msg = recibidos + ' registros leídos del archivo, ' + added + ' auditorías nuevas agregadas' + (updated ? ', ' + updated + ' ya existentes actualizadas' : '') + '.';
     if(otroMes){
       msg += ' Incluye ' + mesesArchivoList.map(mesLabel).join(', ') + ' — usa el selector de mes para verlo.';
     }
