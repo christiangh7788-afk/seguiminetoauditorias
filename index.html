@@ -220,7 +220,8 @@ table tbody tr:hover{background:var(--panel2);}
 .panel h3{font-size:13px;color:var(--sub);margin:0 0 10px;text-transform:none;font-weight:600;}
 
 .field-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-bottom:16px;}
-@media(max-width:700px){.field-grid{grid-template-columns:1fr;}}
+.field-grid.two{grid-template-columns:1fr 1fr;align-items:start;}
+@media(max-width:700px){.field-grid,.field-grid.two{grid-template-columns:1fr;}}
 .field{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;}
 .field .lbl{color:var(--sub);font-size:11.5px;margin-bottom:5px;}
 .field .val{font-size:17px;font-weight:650;}
@@ -247,6 +248,9 @@ table tbody tr:hover{background:var(--panel2);}
 }
 .result-strip .rbox .lbl{color:var(--sub);font-size:11.5px;margin-bottom:5px;}
 .result-strip .rbox .val{font-size:20px;font-weight:700;}
+.result-strip .rs-right{flex:1;min-width:180px;display:flex;flex-direction:column;gap:14px;}
+.result-strip .rs-right .rbox{flex:none;min-width:0;}
+.result-strip > .rbox.before{align-self:flex-start;}
 .result-strip .rbox.before{border-left:3px solid var(--sub);}
 .result-strip .rbox.after{border-left:3px solid var(--accent2);}
 .result-strip .rbox.pay{border-left:3px solid var(--bad);background:rgba(193,78,52,.05);}
@@ -1227,14 +1231,44 @@ function viewTienda(eco, folio){
   }
 
   html += '<h3>Resultado de la auditoría (folio ' + escapeHtml(audit.folio) + ', ' + fmtFecha(audit.fecha) + ')</h3>';
+  const nn=function(v){return Number(v)||0;};
+  const neteadoA=nn(audit.totalNeteado), descA=nn(audit.mermaDescargada);
+  const ajRepA=nn(audit.totalMerma)-(neteadoA+descA); // ya aclarado dentro del reporte
+  const faltItems=[
+    ['Faltante inicial','Producto que no se encontró en el conteo',nn(audit.faltanteInicial)],
+    ['Ajustes sup. negativos','Ajustes del supervisor que restan',nn(audit.ajustesNeg)],
+    ['Merma descargada','Lo que la tienda ya dio de baja como merma',descA]
+  ];
+  const sobItems=[
+    ['Sobrante inicial','Producto que sobró en el conteo',nn(audit.sobranteInicial)],
+    ['Ajustes sup. positivos','Ajustes del supervisor que suman',nn(audit.ajustesPos)],
+    ['Ya aclarado en el reporte','Manual, Inversión, Dev CD, Ficha de depósito',0]
+  ];
+  (ajRepA<0?faltItems:sobItems).forEach(function(it){ if(it[0]==='Ya aclarado en el reporte') it[2]=ajRepA; });
+  if(ajRepA<0) faltItems.push(['Ya aclarado en el reporte','Manual, Inversión, Dev CD, Ficha de depósito',ajRepA]);
+  const sobItems2=sobItems.filter(function(it){return !(it[0]==='Ya aclarado en el reporte' && ajRepA<0);});
+  function sumItems(list){ return list.reduce(function(t,it){return t+it[2];},0); }
+  function detalleCard(titulo,list,cls){
+    const tot=sumItems(list);
+    let h='<div class="field"><div class="lbl">'+titulo+'</div><div class="val '+cls+'">'+fmtMoney(tot)+'</div>';
+    h+='<div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--sub);">';
+    list.forEach(function(it){
+      h+='<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;"><span>'+it[0]+'<br><span style="font-size:11px;opacity:.85;">'+it[1]+'</span></span><span style="white-space:nowrap;">'+fmtMoney(it[2])+'</span></div>';
+    });
+    return h+'</div></div>';
+  }
   html += '<div class="field-grid">';
   html += field('Venta del periodo', fmtMoney(audit.ventaPeriodo));
-  html += field('Faltante', fmtMoney(audit.faltanteInicial), Number(audit.faltanteInicial)<0?'neg':'');
-  html += field('Sobrante', fmtMoney(audit.sobranteInicial), 'pos');
-  html += field('% Merma', fmtPct(Number(audit.pctMerma)), pctClass(Number(audit.pctMerma))==='bad'?'neg':'');
+  html += field('% Merma inicial', fmtPct(Number(audit.pctMerma)), pctClass(Number(audit.pctMerma))==='bad'?'neg':'');
   html += '</div>';
+  html += '<div class="field-grid two">';
+  html += detalleCard('Faltante (lo que resta)', faltItems, 'neg');
+  html += detalleCard('Sobrante (lo que suma)', sobItems2, 'pos');
+  html += '</div>';
+  html += '<div style="color:var(--sub);font-size:12.5px;margin:-4px 0 14px;">Merma inicial = Faltante ' + fmtMoney(sumItems(faltItems)) + ' + Sobrante ' + fmtMoney(sumItems(sobItems2)) + ' = <b>' + fmtMoney(audit.totalMerma) + '</b></div>';
 
   html += '<h3>Aclaraciones</h3>';
+  html += '<div style="color:var(--sub);font-size:12.5px;margin:-4px 0 8px;">Captura solo lo que <b>no</b> esté ya en "Ya aclarado en el reporte".</div>';
   html += '<div class="acl-grid">';
   html += aclInput('cedis', 'CEDIS de confianza', acl.cedisConfianza);
   html += aclInput('brisa', 'Brisa', acl.brisa);
@@ -1245,13 +1279,18 @@ function viewTienda(eco, folio){
   html += '<span class="status-msg" id="aclStatus" style="margin-left:10px;"></span>';
 
   html += '<div class="result-strip">';
-  html += resultBox('before', 'Merma inicial', fmtMoney(audit.totalMerma), fmtPct(Number(audit.pctMerma)));
+  html += resultBox('before', 'Merma inicial (antes de aclaraciones)', fmtMoney(audit.totalMerma), fmtPct(Number(audit.pctMerma)));
+  html += '<div class="rs-right">';
   html += resultBox('after', 'Merma final (con aclaraciones)', fmtMoney(mDespues), fmtPct(pDespues));
+  const montoPagar65 = montoAPagarObjetivoGeneral(audit);
+  if(montoPagar65!==null){
+    html += resultBox('pay', 'Monto a pagar para llegar a ' + fmtPct(OBJETIVO_MERMA), fmtMoney(montoPagar65), 'Aclaración adicional requerida');
+  }
   const montoPagar = montoAPagarObjetivo(audit);
   if(montoPagar!==null){
     html += resultBox('pay', 'Monto a pagar para llegar a ' + fmtPct(UMBRAL_PAGO), fmtMoney(montoPagar), 'Aclaración adicional requerida');
   }
-  html += '</div>';
+  html += '</div></div>';
 
   html += '<div style="margin-top:20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">';
   html += '<span class="edit-badge">Aclaraciones editadas <b>' + (acl.editCount||0) + '</b> ' + ((acl.editCount||0)===1?'vez':'veces') + '</span>';
